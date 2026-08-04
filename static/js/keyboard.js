@@ -248,18 +248,16 @@
     }
 
     // The strike line: notes reach it exactly when they sound.
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.fillRect(0, h - 1.5, w, 1.5);
   };
 
+  /* Violet is the right hand, cyan the left - matching the lit keys and the
+   * Daily Grace palette the rest of the page is built from. */
   NoteRoll.prototype.colourFor = function (note, live) {
-    if (!this.colourByHand) {
-      return live ? 'rgba(129, 140, 248, 0.98)' : 'rgba(99, 102, 241, 0.62)';
-    }
-    if (note.pitch >= this.splitPitch) {
-      return live ? 'rgba(129, 140, 248, 0.98)' : 'rgba(99, 102, 241, 0.60)';
-    }
-    return live ? 'rgba(45, 212, 191, 0.98)' : 'rgba(20, 184, 166, 0.58)';
+    var right = live ? 'rgba(139, 92, 246, 0.98)' : 'rgba(124, 58, 237, 0.58)';
+    if (!this.colourByHand || note.pitch >= this.splitPitch) { return right; }
+    return live ? 'rgba(34, 197, 224, 0.98)' : 'rgba(8, 145, 178, 0.58)';
   };
 
   NoteRoll.prototype.drawGuides = function (ctx, w, h) {

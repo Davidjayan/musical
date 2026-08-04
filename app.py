@@ -11,12 +11,12 @@ from pathlib import Path
 
 from flask import (
     Flask,
+    Response,
     abort,
     jsonify,
     render_template,
     request,
     send_file,
-    send_from_directory,
 )
 from werkzeug.utils import secure_filename
 
@@ -25,6 +25,9 @@ DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
 OUTPUT_DIR = DATA_DIR / "outputs"
 CACHE_DIR = DATA_DIR / "cache"
+
+# Public origin, used for canonical URLs, Open Graph tags and the sitemap.
+SITE_URL = os.environ.get("MUSICAL_SITE_URL", "https://musical.dailygraces.app").rstrip("/")
 
 MAX_UPLOAD_MB = int(os.environ.get("MUSICAL_MAX_UPLOAD_MB", "400"))
 JOB_RETENTION_HOURS = float(os.environ.get("MUSICAL_RETENTION_HOURS", "6"))
@@ -122,7 +125,34 @@ def index():
         max_upload_mb=MAX_UPLOAD_MB,
         max_duration_min=int(MAX_DURATION_MIN),
         turnstile_site_key=TURNSTILE_SITE_KEY if TURNSTILE_ON else "",
+        site_url=SITE_URL,
     )
+
+
+@app.get("/robots.txt")
+def robots():
+    # Job artefacts are per-visitor and expire within hours; keeping crawlers
+    # out of them avoids a pile of soft 404s in Search Console.
+    body = (
+        "User-agent: *\n"
+        "Allow: /$\n"
+        "Disallow: /api/\n"
+        "\n"
+        f"Sitemap: {SITE_URL}/sitemap.xml\n"
+    )
+    return Response(body, mimetype="text/plain")
+
+
+@app.get("/sitemap.xml")
+def sitemap():
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url>\n    <loc>{SITE_URL}/</loc>\n"
+        "    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n"
+        "</urlset>\n"
+    )
+    return Response(body, mimetype="application/xml")
 
 
 # --------------------------------------------------------------------------
