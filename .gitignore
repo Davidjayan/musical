@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+*.pyc
+
+# Uploads, generated scores and the extracted music font
+data/

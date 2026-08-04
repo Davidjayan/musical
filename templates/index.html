@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Musical — audio to sheet music</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎹</text></svg>">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">🎹</span>
+    <div>
+      <h1>Musical</h1>
+      <p>Turn a recording into sheet music you can read and keys you can follow.</p>
+    </div>
+  </div>
+  <button type="button" class="ghost-btn" id="restart-btn" hidden>New transcription</button>
+</header>
+
+<main>
+
+  <!-- ────────────────────────────  UPLOAD  ──────────────────────────── -->
+  <section class="panel" id="upload-panel">
+    <form id="upload-form" autocomplete="off">
+      <div class="dropzone" id="dropzone" tabindex="0" role="button"
+           aria-label="Choose a file, or drop one here">
+        <input type="file" id="file-input" name="file" hidden
+               accept="audio/*,video/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.mp4,.mov,.mkv,.webm,.avi">
+        <div class="dropzone-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4m0 0L8 8m4-4 4 4"/>
+            <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+          </svg>
+        </div>
+        <p class="dropzone-title">Drop an audio or video file here</p>
+        <p class="dropzone-sub">or <span class="link">browse your files</span></p>
+        <p class="dropzone-meta">MP3 · WAV · FLAC · M4A · MP4 · MOV · MKV · WEBM —
+          up to {{ max_upload_mb }} MB and {{ max_duration_min }} minutes</p>
+      </div>
+
+      <div class="chosen-file" id="chosen-file" hidden>
+        <span class="chosen-name" id="chosen-name"></span>
+        <span class="chosen-size" id="chosen-size"></span>
+        <button type="button" class="chip-btn" id="clear-file">Remove</button>
+      </div>
+
+      <details class="options" id="options">
+        <summary>
+          <span>Transcription settings</span>
+          <span class="summary-hint">tempo, sensitivity, rhythm detail</span>
+        </summary>
+
+        <div class="options-grid">
+          <label class="field">
+            <span class="field-label">Title</span>
+            <input type="text" name="title" id="opt-title" placeholder="Taken from the filename" maxlength="120">
+            <span class="field-help">Printed at the top of the sheet.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Detection sensitivity</span>
+            <select name="sensitivity" id="opt-sensitivity">
+              <option value="low">Low — only confident notes</option>
+              <option value="balanced" selected>Balanced</option>
+              <option value="high">High — catches quiet notes</option>
+            </select>
+            <span class="field-help">Lower it if the score looks cluttered with stray notes.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">What to transcribe</span>
+            <select name="melody_only" id="opt-melody">
+              <option value="0" selected>Everything (chords and harmony)</option>
+              <option value="1">Melody only (single line)</option>
+            </select>
+            <span class="field-help">Melody only gives a far more readable sheet.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Rhythm detail</span>
+            <select name="grid" id="opt-grid">
+              <option value="eighth">Simple — eighth notes</option>
+              <option value="sixteenth" selected>Standard — sixteenth notes</option>
+              <option value="thirtysecond">Fine — thirty-second notes</option>
+            </select>
+            <span class="field-help">Coarser grids give simpler, more playable rhythms.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Tempo</span>
+            <input type="number" name="tempo_override" id="opt-tempo"
+                   placeholder="Detect automatically" min="30" max="300" step="1">
+            <span class="field-help">Set a BPM only if the detected tempo comes out wrong.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Shortest note <span class="field-value" id="opt-minlen-value">130 ms</span></span>
+            <input type="range" name="min_note_ms" id="opt-minlen" min="40" max="500" step="10" value="130">
+            <span class="field-help">Raise this to filter out blips and fret noise.</span>
+          </label>
+        </div>
+      </details>
+
+      <button type="submit" class="primary-btn" id="submit-btn" disabled>
+        Transcribe
+      </button>
+      <p class="form-error" id="form-error" hidden></p>
+    </form>
+  </section>
+
+  <!-- ───────────────────────────  PROGRESS  ─────────────────────────── -->
+  <section class="panel progress-panel" id="progress-panel" hidden>
+    <h2 id="progress-title">Transcribing…</h2>
+    <p class="progress-file" id="progress-file"></p>
+
+    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+         id="progress-track" aria-valuenow="0">
+      <div class="progress-fill" id="progress-fill"></div>
+    </div>
+
+    <ol class="stage-list" id="stage-list"></ol>
+    <p class="progress-note">Note detection runs a neural model over the whole recording — expect roughly a
+      quarter of the clip's length.</p>
+  </section>
+
+  <!-- ────────────────────────────  RESULT  ──────────────────────────── -->
+  <section id="result-panel" hidden>
+
+    <div class="result-head panel">
+      <div class="result-title">
+        <h2 id="result-title"></h2>
+        <dl class="result-facts" id="result-facts"></dl>
+      </div>
+      <div class="result-actions">
+        <a class="primary-btn" id="download-pdf" href="#" download>Download PDF</a>
+        <a class="ghost-btn" id="download-midi" href="#" download>MIDI</a>
+        <a class="ghost-btn" id="download-xml" href="#" download>MusicXML</a>
+      </div>
+    </div>
+
+    <div class="panel player-panel">
+      <div class="media-wrap" id="media-wrap"></div>
+
+      <div class="transport">
+        <button type="button" class="transport-btn" id="play-btn" aria-label="Play">
+          <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        </button>
+
+        <div class="scrub">
+          <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Seek">
+          <div class="time-row">
+            <span id="time-current">0:00</span>
+            <span id="time-total">0:00</span>
+          </div>
+        </div>
+
+        <div class="speed">
+          <label for="speed-slider">Speed <output id="speed-value">1.00×</output></label>
+          <input type="range" id="speed-slider" min="25" max="200" step="5" value="100">
+          <div class="speed-presets" id="speed-presets">
+            <button type="button" data-speed="0.25">.25×</button>
+            <button type="button" data-speed="0.5">.5×</button>
+            <button type="button" data-speed="0.75">.75×</button>
+            <button type="button" data-speed="1" class="active">1×</button>
+            <button type="button" data-speed="1.5">1.5×</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel keyboard-panel">
+      <div class="panel-head">
+        <h3>Keys to play</h3>
+        <div class="keyboard-toggles">
+          <label class="switch">
+            <input type="checkbox" id="toggle-roll" checked>
+            <span>Falling notes</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="toggle-labels">
+            <span>Note names</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="toggle-hands" checked>
+            <span>Colour by hand</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="keys-stage">
+        <div class="keys-stage-inner">
+          <div class="roll-wrap" id="roll-wrap">
+            <canvas id="roll" aria-label="Upcoming notes"></canvas>
+          </div>
+          <div class="keyboard" id="keyboard" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="keyboard-legend">
+        <span class="legend-item"><i class="swatch swatch-right"></i>Right hand</span>
+        <span class="legend-item"><i class="swatch swatch-left"></i>Left hand</span>
+        <span class="legend-item legend-range" id="legend-range"></span>
+      </div>
+    </div>
+
+    <div class="panel sheet-panel">
+      <div class="panel-head">
+        <h3>Sheet music</h3>
+        <div class="sheet-nav" id="sheet-nav" hidden>
+          <button type="button" class="chip-btn" id="page-prev" aria-label="Previous page">←</button>
+          <span id="page-indicator">Page 1 of 1</span>
+          <button type="button" class="chip-btn" id="page-next" aria-label="Next page">→</button>
+        </div>
+      </div>
+      <div class="sheet-viewer" id="sheet-viewer"></div>
+    </div>
+
+  </section>
+
+  <!-- ────────────────────────────  ERROR  ───────────────────────────── -->
+  <section class="panel error-panel" id="error-panel" hidden>
+    <h2>That didn't work</h2>
+    <p id="error-message"></p>
+    <button type="button" class="primary-btn" id="error-retry">Try another file</button>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <p>Notes are detected with Spotify's <strong>basic-pitch</strong> model, engraved with
+     <strong>Verovio</strong>. Transcription of real recordings is an estimate — expect to
+     tidy the result by ear.</p>
+</footer>
+
+<script src="{{ url_for('static', filename='js/keyboard.js') }}"></script>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
