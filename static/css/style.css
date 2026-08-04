@@ -255,6 +255,15 @@ input[type="range"]::-moz-range-thumb {
 
 /* ------------------------------------------------------------- buttons --- */
 
+.turnstile-wrap {
+  margin-top: 18px;
+  display: flex;
+  justify-content: center;
+  /* The widget renders in a fixed-size iframe; reserve the room so the submit
+     button doesn't jump down when it finishes loading. */
+  min-height: 65px;
+}
+
 .primary-btn {
   margin-top: 18px;
   width: 100%;

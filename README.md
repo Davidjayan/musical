@@ -115,7 +115,41 @@ finishes.
 | `MUSICAL_MAX_UPLOAD_MB` | `400` | Rejected by Flask before the body is read |
 | `MUSICAL_MAX_DURATION_MIN` | `20` | See below — this is the one that bounds memory |
 | `MUSICAL_RETENTION_HOURS` | `6` | How long finished jobs and their files survive |
+| `MUSICAL_TURNSTILE_SITE_KEY` | — | Cloudflare Turnstile public key |
+| `MUSICAL_TURNSTILE_SECRET` | — | Unset disables the challenge entirely |
+| `MUSICAL_CLEANUP_HOUR` / `_MINUTE` | `3` / `0` | Nightly clear-out, local server time |
+| `MUSICAL_TRUST_PROXY` | off | Read client IP from `X-Forwarded-For` |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | |
+
+## Bot protection
+
+Uploads can be gated behind [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/).
+Set both keys and the widget appears on the form; the token is verified server
+side before a file is written or any work is queued. Leave
+`MUSICAL_TURNSTILE_SECRET` unset and the check is skipped, which is what local
+development wants — the app logs a warning at startup so a misconfigured
+production box is obvious.
+
+Verification **fails closed**: if Cloudflare can't be reached the upload is
+refused, because failing open would make the challenge trivial to bypass by
+blocking the callback.
+
+Tokens are single-use, so the widget is reset after every submission — without
+that, a second transcription in the same page load would be rejected as a
+duplicate.
+
+## Nightly clean-out
+
+A daemon thread inside the app clears generated files once a day at
+`MUSICAL_CLEANUP_HOUR`. It walks the filesystem rather than the in-memory job
+table, so it also reclaims directories orphaned by a restart, which the
+per-upload purge cannot see. Directories belonging to a queued or running job
+are never touched, and staging folders are only removed once they are six
+hours old, so an upload in flight is never pulled out from under itself.
+
+This is deliberately in-process rather than a cron entry: a separate process
+has no idea which jobs are still live and would happily delete files
+mid-transcription.
 
 ## Hosting
 
@@ -140,11 +174,18 @@ lock, so two jobs cannot both be in the memory-hungry stage at once.
 
 **Run a single worker process.** Job state lives in memory, so with
 `gunicorn -w 2` a status poll can land on the worker that doesn't own the job
-and 404s. Scale with threads instead:
+and 404s. Scale with threads instead — `deploy/start-production.sh` does this
+and is what pm2 runs.
 
-```bash
-gunicorn -w 1 --threads 8 --timeout 900 app:app
-```
+Ready-made deployment files:
 
-Serving this publicly would also want a reverse proxy for TLS, plus
-rate limiting — every request queues CPU-heavy work.
+| File | Purpose |
+| --- | --- |
+| `deploy/musical.env.example` | Copy to `.env`, fill in, `chmod 600` |
+| `deploy/start-production.sh` | Loads `.env`, execs gunicorn on one worker |
+| `deploy/ecosystem.config.js` | pm2 process definition |
+| `deploy/nginx-musical.conf` | Reverse proxy — note `client_max_body_size` |
+
+The two settings most likely to bite: nginx's default 1 MB body limit rejects
+every real upload with a 413, and Cloudflare's proxy caps request bodies at
+100 MB on free and Pro plans regardless of what nginx allows.

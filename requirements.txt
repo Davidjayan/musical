@@ -33,3 +33,6 @@ cairosvg==2.9.0
 pypdf==6.14.2
 fonttools==4.63.0             # unpacks verovio's embedded music font
 brotli==1.2.0                 # ...which arrives WOFF2-compressed
+
+# Production WSGI server
+gunicorn==26.0.0

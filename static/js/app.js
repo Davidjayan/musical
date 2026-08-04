@@ -119,12 +119,27 @@
     $('restart-btn').addEventListener('click', resetToUpload);
   }
 
+  /* Turnstile tokens are single-use, so one must be issued per upload. The
+   * widget is only on the page when a site key is configured. */
+  function turnstileToken() {
+    var field = document.querySelector('[name="cf-turnstile-response"]');
+    return field ? field.value : null;
+  }
+
+  function resetTurnstile() {
+    if (window.turnstile && typeof window.turnstile.reset === 'function') {
+      try { window.turnstile.reset(); } catch (e) { /* widget not rendered yet */ }
+    }
+  }
+
   function submitJob(event) {
     event.preventDefault();
     if (!state.file) { return; }
 
     var data = new FormData();
     data.append('file', state.file);
+    var token = turnstileToken();
+    if (token !== null) { data.append('cf-turnstile-response', token); }
     data.append('title', $('opt-title').value);
     data.append('sensitivity', $('opt-sensitivity').value);
     data.append('melody_only', $('opt-melody').value);
@@ -144,6 +159,9 @@
       })
       .then(function (job) {
         state.jobId = job.id;
+        // The token this upload used is now spent; arm a fresh one in case the
+        // visitor transcribes again without reloading.
+        resetTurnstile();
         hide($('upload-panel'));
         show($('progress-panel'));
         $('progress-file').textContent = state.file.name;
@@ -151,6 +169,7 @@
         poll();
       })
       .catch(function (err) {
+        resetTurnstile();
         $('submit-btn').disabled = false;
         $('submit-btn').textContent = 'Transcribe';
         var box = $('form-error');

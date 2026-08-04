@@ -7,6 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎹</text></svg>">
+  {% if turnstile_site_key %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+  {% endif %}
 </head>
 <body>
 
@@ -105,6 +108,17 @@
           </label>
         </div>
       </details>
+
+      {% if turnstile_site_key %}
+      <div class="turnstile-wrap">
+        <div class="cf-turnstile"
+             data-sitekey="{{ turnstile_site_key }}"
+             data-theme="dark"
+             data-appearance="always"
+             data-retry="auto"
+             data-refresh-expired="auto"></div>
+      </div>
+      {% endif %}
 
       <button type="submit" class="primary-btn" id="submit-btn" disabled>
         Transcribe

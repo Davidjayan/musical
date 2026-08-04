@@ -277,3 +277,84 @@ class JobManager:
             shutil.rmtree(self.output_dir(job.id), ignore_errors=True)
             removed += 1
         return removed
+
+    def _active_job_ids(self) -> set[str]:
+        with self._lock:
+            return {
+                job.id for job in self._jobs.values()
+                if job.status in ("queued", "running")
+            }
+
+    def sweep_disk(self, staging_max_age_seconds: float = 6 * 3600) -> dict:
+        """Delete everything on disk that no live job still needs.
+
+        Unlike purge_older_than, this walks the filesystem rather than the
+        in-memory job table, so it also reclaims directories orphaned by a
+        restart - after one, the table is empty and those files would otherwise
+        sit there forever.
+
+        Directories belonging to a queued or running job are never touched.
+        """
+        active = self._active_job_ids()
+        freed_bytes = 0
+        outputs_removed = 0
+        staging_removed = 0
+
+        for entry in self._iter_dirs(self.output_root):
+            if entry.name in active:
+                continue
+            freed_bytes += self._dir_size(entry)
+            shutil.rmtree(entry, ignore_errors=True)
+            outputs_removed += 1
+
+        # Staging dirs are deleted as each job finishes, so anything lingering
+        # here is debris from a crash. Age-gate it so an in-flight upload that
+        # has no job yet is not pulled out from under itself.
+        cutoff = time.time() - staging_max_age_seconds
+        for entry in self._iter_dirs(self.upload_root):
+            try:
+                if entry.stat().st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            freed_bytes += self._dir_size(entry)
+            shutil.rmtree(entry, ignore_errors=True)
+            staging_removed += 1
+
+        with self._lock:
+            for job_id in [j for j in self._jobs if j not in active]:
+                self._jobs.pop(job_id, None)
+
+        summary = {
+            "outputs_removed": outputs_removed,
+            "staging_removed": staging_removed,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 1),
+            "kept_active": len(active),
+        }
+        log.info(
+            "nightly sweep: removed %d job folders and %d staging folders, "
+            "freed %.1f MB, left %d active job(s) alone",
+            outputs_removed, staging_removed, summary["freed_mb"], len(active),
+        )
+        return summary
+
+    @staticmethod
+    def _iter_dirs(root: Path):
+        try:
+            return [p for p in root.iterdir() if p.is_dir()]
+        except OSError:
+            return []
+
+    @staticmethod
+    def _dir_size(path: Path) -> int:
+        total = 0
+        try:
+            for item in path.rglob("*"):
+                if item.is_file():
+                    try:
+                        total += item.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total

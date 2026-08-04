@@ -35,6 +35,19 @@ JOB_RETENTION_HOURS = float(os.environ.get("MUSICAL_RETENTION_HOURS", "6"))
 # have more headroom (budget ~75 MB of RAM per extra minute).
 MAX_DURATION_MIN = float(os.environ.get("MUSICAL_MAX_DURATION_MIN", "20"))
 
+# Cloudflare Turnstile. Leave the secret unset to disable the challenge, which
+# is what local development wants.
+TURNSTILE_SITE_KEY = os.environ.get("MUSICAL_TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET = os.environ.get("MUSICAL_TURNSTILE_SECRET", "").strip()
+
+# Nightly clear-out of uploaded and generated files, local server time.
+CLEANUP_HOUR = int(os.environ.get("MUSICAL_CLEANUP_HOUR", "3"))
+CLEANUP_MINUTE = int(os.environ.get("MUSICAL_CLEANUP_MINUTE", "0"))
+
+# Set when nginx (or any proxy) sits in front, so client IPs and https are
+# read from X-Forwarded-* instead of the proxy's own connection.
+TRUST_PROXY = os.environ.get("MUSICAL_TRUST_PROXY", "").lower() in ("1", "true", "yes")
+
 ALLOWED_EXTENSIONS = {
     # audio
     ".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif",
@@ -58,13 +71,23 @@ from transcribe import fonts  # noqa: E402
 
 fonts.ensure_music_font(CACHE_DIR)
 
-from transcribe import audio, pitch  # noqa: E402
+from transcribe import audio, pitch, turnstile  # noqa: E402
 from transcribe.jobs import JobManager, Options  # noqa: E402
+from transcribe.scheduler import NightlyTask  # noqa: E402
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 
+if TRUST_PROXY:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+
+    # One proxy hop (nginx). Without this every visitor looks like 127.0.0.1,
+    # which would make the IP we hand to Turnstile useless.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
 manager = JobManager(UPLOAD_DIR, OUTPUT_DIR)
+
+TURNSTILE_ON = turnstile.is_enabled(TURNSTILE_SECRET)
 
 
 # --------------------------------------------------------------------------
@@ -77,6 +100,7 @@ def index():
         "index.html",
         max_upload_mb=MAX_UPLOAD_MB,
         max_duration_min=int(MAX_DURATION_MIN),
+        turnstile_site_key=TURNSTILE_SITE_KEY if TURNSTILE_ON else "",
     )
 
 
@@ -87,6 +111,16 @@ def index():
 @app.post("/api/transcribe")
 def create_job():
     manager.purge_older_than(JOB_RETENTION_HOURS * 3600)
+
+    # Challenge first: everything past this point costs CPU or disk.
+    if TURNSTILE_ON:
+        ok, message = turnstile.verify(
+            request.form.get("cf-turnstile-response"),
+            TURNSTILE_SECRET,
+            remote_ip=request.remote_addr,
+        )
+        if not ok:
+            return jsonify(error=message, turnstile=True), 403
 
     upload = request.files.get("file")
     if upload is None or not upload.filename:
@@ -215,6 +249,21 @@ def _startup_checks() -> None:
         audio.ensure_ffmpeg()
     except audio.MediaError as exc:
         log.error("%s", exc)
+
+    if TURNSTILE_ON:
+        log.info("Turnstile enabled; uploads require a challenge token")
+    else:
+        log.warning(
+            "Turnstile is DISABLED (MUSICAL_TURNSTILE_SECRET unset) - uploads are open"
+        )
+
+    NightlyTask(
+        lambda: manager.sweep_disk(),
+        hour=CLEANUP_HOUR,
+        minute=CLEANUP_MINUTE,
+        name="nightly-cleanup",
+    ).start()
+
     threading.Thread(target=pitch.warm_up, name="warmup", daemon=True).start()
 
 
