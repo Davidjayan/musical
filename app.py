@@ -97,6 +97,37 @@ manager = JobManager(UPLOAD_DIR, OUTPUT_DIR)
 
 TURNSTILE_ON = turnstile.is_enabled(TURNSTILE_SECRET)
 
+
+@app.url_defaults
+def _version_static_urls(endpoint: str, values: dict) -> None:
+    """Stamp every static URL with the file's mtime.
+
+    Flask serves static files with a four-hour max-age and no revalidation, so
+    after a deploy returning visitors keep the previous CSS and JS until it
+    expires - the page renders with mismatched styling and nothing about it
+    looks like a caching problem. Changing the URL when the file changes makes
+    the new asset a different resource, so the browser has to fetch it.
+    """
+    if endpoint != "static" or "filename" not in values:
+        return
+    try:
+        stamp = (Path(app.static_folder) / values["filename"]).stat().st_mtime
+    except OSError:
+        return
+    values["v"] = int(stamp)
+
+
+@app.after_request
+def _no_store_html(response):
+    """Never let a page be reused without asking.
+
+    The HTML carries the versioned asset URLs, so a stale copy of it would go
+    on requesting stale assets no matter how they are versioned.
+    """
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
 limiter = (
     SlidingWindowLimiter(RATE_LIMIT, RATE_WINDOW_MIN * 60)
     if RATE_LIMIT > 0
