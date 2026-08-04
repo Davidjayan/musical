@@ -3,6 +3,7 @@
 #
 #   ./deploy/redeploy.sh              pull, restart, verify
 #   ./deploy/redeploy.sh --force      restart even with jobs in flight
+#   ./deploy/redeploy.sh --restart    restart even if there is nothing to pull
 #   ./deploy/redeploy.sh --check      report what would happen, change nothing
 #
 # What it will not do on its own:
@@ -24,10 +25,18 @@ HEALTH_TIMEOUT="${MUSICAL_HEALTH_TIMEOUT:-90}"
 DRAIN_TIMEOUT="${MUSICAL_DRAIN_TIMEOUT:-600}"
 FORCE=0
 CHECK_ONLY=0
+RESTART_ONLY=0
+
+# Records the commit the running process was actually started on. Without it
+# the script can only see whether the *fetch* moved anything, so a checkout
+# made some other way (a manual git pull, say) leaves the old code serving
+# from memory and a redeploy reports "nothing to do".
+STATE_FILE="data/.deployed-commit"
 
 for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
+    --restart) RESTART_ONLY=1 ;;
     --check) CHECK_ONLY=1 ;;
     -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
@@ -79,9 +88,23 @@ say "fetching origin/$BRANCH"
 git fetch --quiet origin "$BRANCH"
 TARGET="$(git rev-parse "origin/$BRANCH")"
 
+DEPLOYED="$(cat "$STATE_FILE" 2>/dev/null || true)"
+
 if [ "$PREVIOUS" = "$TARGET" ]; then
-  say "already up to date at ${PREVIOUS:0:7} - nothing to deploy"
-  exit 0
+  if [ "$DEPLOYED" = "$TARGET" ] && [ "$RESTART_ONLY" = 0 ]; then
+    say "already up to date at ${PREVIOUS:0:7} and running - nothing to do"
+    exit 0
+  fi
+  # Checked out but never restarted on this commit: the process is still
+  # serving the previous code, templates and all. Restart rather than
+  # reporting success and leaving the site stale.
+  if [ -z "$DEPLOYED" ]; then
+    say "at ${PREVIOUS:0:7}; no record of a restart on it - restarting"
+  elif [ "$DEPLOYED" != "$TARGET" ]; then
+    say "code is at ${PREVIOUS:0:7} but the app is running ${DEPLOYED:0:7} - restarting"
+  else
+    say "restart requested at ${PREVIOUS:0:7}"
+  fi
 fi
 
 # Without this, a local commit that never reached origin makes `git merge
@@ -93,8 +116,10 @@ if ! git merge-base --is-ancestor "$PREVIOUS" "$TARGET"; then
      Resolve by hand - this script will not discard commits."
 fi
 
-say "updating ${PREVIOUS:0:7} -> ${TARGET:0:7}"
-git --no-pager log --oneline "$PREVIOUS..$TARGET" | sed 's/^/      /'
+if [ "$PREVIOUS" != "$TARGET" ]; then
+  say "updating ${PREVIOUS:0:7} -> ${TARGET:0:7}"
+  git --no-pager log --oneline "$PREVIOUS..$TARGET" | sed 's/^/      /'
+fi
 
 CHANGED="$(git diff --name-only "$PREVIOUS" "$TARGET")"
 DEPS_CHANGED=0
@@ -145,6 +170,8 @@ pm2 restart "$APP_NAME" --update-env >/dev/null 2>&1 \
 
 say "waiting for the app to answer on $HEALTH_URL"
 if wait_for_health; then
+  mkdir -p "$(dirname "$STATE_FILE")"
+  printf '%s\n' "$TARGET" > "$STATE_FILE"
   say "healthy at ${TARGET:0:7}"
 else
   warn "no healthy response within ${HEALTH_TIMEOUT}s - rolling back to ${PREVIOUS:0:7}"
@@ -152,6 +179,8 @@ else
   [ "$DEPS_CHANGED" = 1 ] && ./venv/bin/pip install --quiet -r requirements.txt || true
   pm2 restart "$APP_NAME" --update-env >/dev/null 2>&1 || true
   if wait_for_health; then
+    mkdir -p "$(dirname "$STATE_FILE")"
+    printf '%s\n' "$PREVIOUS" > "$STATE_FILE"
     die "deploy failed; rolled back to ${PREVIOUS:0:7}, which is healthy.
      Check: pm2 logs $APP_NAME --lines 50"
   fi
