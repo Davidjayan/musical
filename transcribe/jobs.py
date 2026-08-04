@@ -278,6 +278,10 @@ class JobManager:
             removed += 1
         return removed
 
+    def active_job_count(self) -> int:
+        """Jobs still queued or running. Used to time a safe restart."""
+        return len(self._active_job_ids())
+
     def _active_job_ids(self) -> set[str]:
         with self._lock:
             return {

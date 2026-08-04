@@ -269,7 +269,9 @@ def _send_artifact(job_id: str, name: str, *, as_attachment: bool, download_name
 
 @app.get("/api/health")
 def health():
-    return jsonify(status="ok")
+    # activeJobs lets a deploy script wait for in-flight transcriptions to
+    # finish instead of killing them on restart.
+    return jsonify(status="ok", activeJobs=manager.active_job_count())
 
 
 @app.errorhandler(413)
