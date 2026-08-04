@@ -118,8 +118,28 @@ finishes.
 | `MUSICAL_TURNSTILE_SITE_KEY` | — | Cloudflare Turnstile public key |
 | `MUSICAL_TURNSTILE_SECRET` | — | Unset disables the challenge entirely |
 | `MUSICAL_CLEANUP_HOUR` / `_MINUTE` | `3` / `0` | Nightly clear-out, local server time |
+| `MUSICAL_RATE_LIMIT` | `10` | Transcriptions per client per window; `0` disables |
+| `MUSICAL_RATE_WINDOW_MIN` | `10` | Length of that window |
 | `MUSICAL_TRUST_PROXY` | off | Read client IP from `X-Forwarded-For` |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | |
+
+## Rate limiting
+
+Starting a transcription is capped per client — 10 per 10 minutes by default.
+The window slides rather than resetting on a fixed boundary, so the limit
+can't be doubled by straddling one: ten requests at 09:59 followed by ten more
+at 10:00 would both fit inside a fixed bucket. Over-limit requests get a 429
+with a `Retry-After` header and a message saying how long to wait.
+
+Clients are identified by IP, so **`MUSICAL_TRUST_PROXY` must be on behind
+nginx** — otherwise every visitor arrives as `127.0.0.1` and shares one
+budget. The app logs a warning at startup if limiting is on and the proxy
+setting is not.
+
+`deploy/nginx-ratelimit.conf` adds a second, looser limit at the edge. It
+exists because nginx can turn a request away before receiving its body, so a
+flood of large uploads costs no bandwidth. The app's limit is the one that
+should normally turn people away; nginx is the blunt backstop.
 
 ## Bot protection
 

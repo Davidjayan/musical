@@ -48,6 +48,10 @@ CLEANUP_MINUTE = int(os.environ.get("MUSICAL_CLEANUP_MINUTE", "0"))
 # read from X-Forwarded-* instead of the proxy's own connection.
 TRUST_PROXY = os.environ.get("MUSICAL_TRUST_PROXY", "").lower() in ("1", "true", "yes")
 
+# How many transcriptions one client may start per window. 0 disables it.
+RATE_LIMIT = int(os.environ.get("MUSICAL_RATE_LIMIT", "10"))
+RATE_WINDOW_MIN = float(os.environ.get("MUSICAL_RATE_WINDOW_MIN", "10"))
+
 ALLOWED_EXTENSIONS = {
     # audio
     ".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif",
@@ -71,8 +75,9 @@ from transcribe import fonts  # noqa: E402
 
 fonts.ensure_music_font(CACHE_DIR)
 
-from transcribe import audio, pitch, turnstile  # noqa: E402
+from transcribe import audio, pitch, ratelimit, turnstile  # noqa: E402
 from transcribe.jobs import JobManager, Options  # noqa: E402
+from transcribe.ratelimit import SlidingWindowLimiter  # noqa: E402
 from transcribe.scheduler import NightlyTask  # noqa: E402
 
 app = Flask(__name__)
@@ -88,6 +93,22 @@ if TRUST_PROXY:
 manager = JobManager(UPLOAD_DIR, OUTPUT_DIR)
 
 TURNSTILE_ON = turnstile.is_enabled(TURNSTILE_SECRET)
+
+limiter = (
+    SlidingWindowLimiter(RATE_LIMIT, RATE_WINDOW_MIN * 60)
+    if RATE_LIMIT > 0
+    else None
+)
+
+
+def client_key() -> str:
+    """Identity the rate limiter counts against.
+
+    Behind a proxy this is only meaningful with MUSICAL_TRUST_PROXY set -
+    otherwise every visitor arrives as 127.0.0.1 and one busy user would lock
+    out everyone else.
+    """
+    return request.remote_addr or "unknown"
 
 
 # --------------------------------------------------------------------------
@@ -112,7 +133,28 @@ def index():
 def create_job():
     manager.purge_older_than(JOB_RETENTION_HOURS * 3600)
 
-    # Challenge first: everything past this point costs CPU or disk.
+    # Rate limit before the Turnstile call: this check is local and free,
+    # whereas verification is a round trip to Cloudflare.
+    if limiter is not None:
+        decision = limiter.check(client_key())
+        if not decision.allowed:
+            window = int(RATE_WINDOW_MIN)
+            noun = "transcription" if RATE_LIMIT == 1 else "transcriptions"
+            unit = "minute" if window == 1 else "minutes"
+            response = jsonify(
+                error=(
+                    f"You've reached the limit of {RATE_LIMIT} {noun} per "
+                    f"{window} {unit}. Please try again in "
+                    f"{ratelimit.describe_wait(decision.retry_after)}."
+                ),
+                retryAfter=decision.retry_after,
+                rateLimited=True,
+            )
+            response.headers["Retry-After"] = str(decision.retry_after)
+            log.info("rate limited %s", client_key())
+            return response, 429
+
+    # Challenge next: everything past this point costs CPU or disk.
     if TURNSTILE_ON:
         ok, message = turnstile.verify(
             request.form.get("cf-turnstile-response"),
@@ -256,6 +298,19 @@ def _startup_checks() -> None:
         log.warning(
             "Turnstile is DISABLED (MUSICAL_TURNSTILE_SECRET unset) - uploads are open"
         )
+
+    if limiter is not None:
+        log.info(
+            "Rate limit: %d transcriptions per %g minutes per client",
+            RATE_LIMIT, RATE_WINDOW_MIN,
+        )
+        if not TRUST_PROXY:
+            log.warning(
+                "MUSICAL_TRUST_PROXY is off - if a proxy sits in front, every "
+                "visitor looks like one client and they will share the limit"
+            )
+    else:
+        log.warning("Rate limiting is DISABLED (MUSICAL_RATE_LIMIT=0)")
 
     NightlyTask(
         lambda: manager.sweep_disk(),
